@@ -21,11 +21,14 @@ Run the backend on your PC and access it anywhere in the world (even over mobile
 ### 2. Configure Environment (.env)
 Inside `cloud_functions/.env`:
 ```ini
+INGEST_API_KEY=your_secret_key
 CLOUDINARY_CLOUD_NAME=your_name
 CLOUDINARY_API_KEY=your_key
 CLOUDINARY_API_SECRET=your_secret
 FIREBASE_CREDENTIALS_JSON=../database/firebase-key.json
 ```
+
+The server refuses every request without `INGEST_API_KEY`. Create a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"` and enter the same key in the app under **Backend Connection**.
 
 ### 3. Launching the Backend
 

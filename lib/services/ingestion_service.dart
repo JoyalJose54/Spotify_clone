@@ -115,8 +115,20 @@ class IngestionService {
     await prefs.setString('backend_url', clean);
   }
 
-  static Map<String, String> get _headers => {
+  // ── Server key (must match INGEST_API_KEY in the server's .env) ──────────
+  static Future<String> getServerKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('backend_key')?.trim() ?? '';
+  }
+
+  static Future<void> updateServerKey(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('backend_key', key.trim());
+  }
+
+  static Future<Map<String, String>> _headers() async => {
     'Content-Type': 'application/json',
+    'X-Api-Key': await getServerKey(),
     'ngrok-skip-browser-warning': 'true',
     'User-Agent': 'SpotifyClone/1.0',
   };
@@ -125,7 +137,7 @@ class IngestionService {
     try {
       final base = await _getBase();
       final resp = await http
-          .get(Uri.parse('$base/ping'), headers: _headers)
+          .get(Uri.parse('$base/ping'), headers: await _headers())
           .timeout(const Duration(seconds: 25));
       return resp.statusCode == 200;
     } catch (_) {
@@ -159,7 +171,7 @@ class IngestionService {
       final resp = await http
           .post(
             Uri.parse('$base/ingest'),
-            headers: _headers,
+            headers: await _headers(),
             body: jsonEncode(body),
           )
           .timeout(const Duration(minutes: 5));
@@ -233,7 +245,7 @@ class IngestionService {
     try {
       final base = await _getBase();
       final resp = await http
-          .get(Uri.parse('$base/preview?video_id=$videoId'), headers: _headers)
+          .get(Uri.parse('$base/preview?video_id=$videoId'), headers: await _headers())
           .timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final url = (jsonDecode(resp.body) as Map)['url'] as String?;
@@ -250,7 +262,7 @@ class IngestionService {
     try {
       final base = await _getBase();
       final resp = await http
-          .get(Uri.parse('$base/search?q=${Uri.encodeComponent(query)}'), headers: _headers)
+          .get(Uri.parse('$base/search?q=${Uri.encodeComponent(query)}'), headers: await _headers())
           .timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -268,7 +280,7 @@ class IngestionService {
       final resp = await http
           .post(
             Uri.parse('$base/delete'),
-            headers: _headers,
+            headers: await _headers(),
             body: jsonEncode({'track_id': trackId}),
           )
           .timeout(const Duration(seconds: 30));

@@ -15,6 +15,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import json
@@ -58,6 +59,27 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger("youtube_backend")
 
 app = Flask(__name__)
+
+# Secret shared with the app, so that only it can use this server
+INGEST_API_KEY = os.environ.get("INGEST_API_KEY", "").strip()
+if not INGEST_API_KEY:
+    log.error("INGEST_API_KEY is not set in .env, so every request except /ping will be refused")
+
+
+def _has_valid_key() -> bool:
+    sent = request.headers.get("X-Api-Key", "")
+    return bool(INGEST_API_KEY) and hmac.compare_digest(sent.encode("utf-8"), INGEST_API_KEY.encode("utf-8"))
+
+
+@app.before_request
+def _require_api_key():
+    if _has_valid_key():
+        return None
+    # /ping stays open for health checks, but a wrong key is reported so the app can tell
+    if request.path == "/ping" and "X-Api-Key" not in request.headers:
+        return None
+    return jsonify({"error": "Wrong or missing server key"}), 401
+
 
 # Firebase Admin
 _raw_cred = os.environ.get("FIREBASE_CREDENTIALS_JSON", "../database/firebase-key.json")
@@ -777,6 +799,10 @@ def _link_to_playlist(playlist_id: str, track_id: str) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 @app.route("/ping", methods=["GET"])
 def ping():
+    # Details about the computer are only for someone who has the key
+    if not _has_valid_key():
+        return jsonify({"status": "online"}), 200
+
     cookie_path = _get_cookie_file_path()
     cookie_present = bool(cookie_path)
     cookie_has_login = False

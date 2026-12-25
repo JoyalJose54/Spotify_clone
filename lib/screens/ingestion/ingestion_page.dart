@@ -58,12 +58,14 @@ class _IngestionPageState extends State<IngestionPage>
   Future<void> _showBackendSettingsDialog() async {
     final currentUrl = await IngestionService.getActiveBackendUrl();
     final ctrl = TextEditingController(text: currentUrl);
+    final keyCtrl = TextEditingController(text: await IngestionService.getServerKey());
 
     if (!mounted) return;
 
     Future<void> applyUrl(BuildContext dCtx, String url, String label) async {
       final nav = Navigator.of(dCtx);
       await IngestionService.updateBackendUrl(url);
+      await IngestionService.updateServerKey(keyCtrl.text);
       if (mounted) {
         SpotifyToast.show(context, 'Connecting to $label...', icon: Icons.sync);
         setState(() {
@@ -105,6 +107,29 @@ class _IngestionPageState extends State<IngestionPage>
                 Text(
                   'Select how your app connects to the ingestion backend on your PC:',
                   style: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+
+                // Server key, saved together with the chosen connection
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: SpotifyFonts.regular(color: Colors.white, fontSize: 13),
+                  cursorColor: SpotifyColors.green,
+                  decoration: InputDecoration(
+                    labelText: 'Server key',
+                    helperText: "INGEST_API_KEY from the server's .env",
+                    helperStyle: SpotifyFonts.regular(color: Colors.grey, fontSize: 11),
+                    labelStyle: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 11),
+                    focusedBorder: const OutlineInputBorder(
+                      borderSide: BorderSide(color: SpotifyColors.green, width: 1.5),
+                    ),
+                    enabledBorder: const OutlineInputBorder(
+                      borderSide: BorderSide(color: Color(0xFF3E3E3E)),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 14),
 

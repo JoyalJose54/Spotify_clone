@@ -314,7 +314,7 @@ All configuration and secrets are maintained strictly via environment variables 
 | `assets/cookies/yt_cookies.txt` | YouTube session tokens (optional) | `assets/cookies/yt_cookies.txt.example` |
 
 > [!WARNING]
-> **The Python server has no login.** Anyone who can reach its address can add or delete songs. Keep it on your own network; don't leave it running on a public tunnel. The native Android version fixes this with an API key.
+> **The Python server needs a key.** Set `INGEST_API_KEY` in `cloud_functions/.env` and enter the same key in the app under *Backend Connection*. Without it, the server refuses to search, add or delete songs. Keep the key private.
 
 Only download music you have the right to use. Ensure that your local `.env` and `*.json` keys remain strictly uncommitted. `.gitignore` is comprehensively configured to safeguard these assets automatically.
 
