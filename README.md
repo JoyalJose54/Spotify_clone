@@ -1,12 +1,10 @@
-
-
 <div align="center">
 
 <img src="assets/images/logo.webp" alt="Spotify Clone Logo" width="120" />
 
 # 🎵 Spotify Clone
 
-### A high-fidelity, pixel-perfect music streaming ecosystem built with Flutter, Firebase, and Python
+### A music streaming app built with Flutter, Firebase and Python
 
 <br/>
 
@@ -16,18 +14,20 @@
 [![Cloudinary](https://img.shields.io/badge/Cloudinary-Audio%20%26%20Art%20CDN-3448C5?style=for-the-badge&logo=cloudinary&logoColor=white)](https://cloudinary.com)
 [![Python](https://img.shields.io/badge/Python-3.11%2B%20Flask-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://flask.palletsprojects.com)
 [![Ngrok](https://img.shields.io/badge/Ngrok-Permanent%20Tunnel-1F1E24?style=for-the-badge&logo=ngrok&logoColor=white)](https://ngrok.com)
-[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20iOS-lightgrey?style=for-the-badge&logo=windows&logoColor=white)](https://flutter.dev)
 
 <br/>
 
-> **Lossless & High-Bitrate Streaming** · **Real-Time Reactive Database** · **Dynamic Ambient Color UI** · **Automated Ingestion Pipeline**
+> **256 kbps AAC Streaming** · **Real-Time Reactive Database** · **Dynamic Ambient Color UI** · **Automated Ingestion Pipeline**
 
 <br/>
 
 [Key Features](#-key-features) • [System Architecture](#-system-architecture) • [Tech Stack](#-tech-stack) • [Quick Start](#-quick-start) • [Database Schema](#-database-schema) • [Security](#-security--credentials) • [Project Structure](#-project-structure)
 
 </div>
+
+> [!NOTE]
+> A learning project, not affiliated with Spotify. The newer version is a native Android app: **[Spotify_Native_Android](https://github.com/JoyalJose54/Spotify_Native_Android)**.
 
 ---
 
@@ -38,11 +38,12 @@
 <td width="50%" valign="top">
 
 ### 🎧 Seamless Music Playback
-- **High-Fidelity Streaming**: Cloudinary CDN audio delivery with persistent background playback via `just_audio` and `audio_session`.
+- **Streaming**: Cloudinary CDN audio delivery with persistent background playback via `just_audio` and `audio_session`.
 - **Media Notification & Lock Screen**: Full system notification integration with scrubber, play/pause, skip, and metadata artwork.
 - **Interactive Player Controls**: Seek bar with buffer indicator, shuffle, repeat modes, and queue management.
 - **Persistent Mini-Player**: Bottom docked mini-player across all screens with fluid gesture expansion to full-screen Now Playing.
-- **Synchronized Lyrics**: Karaoke-style real-time synced lyrics with auto-scroll and line-highlighting animations.
+- **Accounts**: Email sign-up and login, or guest mode.
+- **Library**: Liked songs, followed artists, albums, top songs and top artists.
 
 </td>
 <td width="50%" valign="top">
@@ -54,6 +55,7 @@
   - 🎛️ **Custom Order**: User-defined sequence with instantaneous Firestore sync.
 - **Drag-and-Drop Reordering**: Interactive reordering via smooth drag listeners.
 - **Multi-Select Batch Actions**: Long-press multi-track selection to batch move, copy, or delete songs between playlists.
+- **CSV Import**: Add many songs to a playlist from a CSV file.
 - **Live In-Playlist Search**: Instant filter inside playlists with search-rank weighting.
 
 </td>
@@ -71,10 +73,11 @@
 <td width="50%" valign="top">
 
 ### ⚡ High-Speed YouTube Ingestion Backend
-- **High-Speed YouTube Engine**: Direct track retrieval via `yt-dlp` with anti-blocking client emulation (~10-15s ingestion).
+- **High-Speed YouTube Engine**: Direct track retrieval via `yt-dlp` with anti-blocking client emulation .
 - **Fast Audio Transcoder**: High-performance FFmpeg AAC 256kbps audio transcoding with `-faststart` streaming optimization.
-- **Memory-Safe Architecture**: Bound <150MB footprint with garbage collector cycles and Gunicorn request recycling.
-- **Flexible Deployment**: Ready for deployment on Termux (Android), Docker, or local background service.
+- **Duplicate Check**: Finds songs that are already in the library before downloading.
+- **Search & Preview**: Look up a song and listen before adding it.
+- **Flexible Deployment**: Runs on a PC in the background or on an Android phone with Termux.
 
 </td>
 </tr>
@@ -107,7 +110,7 @@ graph TD
     end
 
     subgraph IngestionEngine["⚙️ Python Ingestion Backend"]
-        API["Flask / Gunicorn API"]
+        API["Flask API"]
         YTDLP["yt-dlp Engine + QuickJS Solver"]
         FFmpeg["ffmpeg Audio Transcoder"]
         
@@ -131,12 +134,11 @@ graph TD
 | **Frontend Framework** | **Flutter 3.x (Dart 3.x)** | Cross-platform client for Android, iOS, and Web |
 | **State Management** | **Provider** | Reactive state handling across audio, auth, and playlists |
 | **Audio Engine** | **just_audio** + **audio_session** | Low-latency audio streaming, buffering, lockscreen controls |
-| **Backend API** | **Python 3.11+ / Flask** | High-performance async ingestion microservice |
+| **Backend API** | **Python 3.11+ / Flask** | Song search, download and upload server |
 | **Ingestion Tunnel** | **Ngrok / Cloudflare** | Zero-config permanent public endpoint for 24/7 mobile access |
 | **Database** | **Firebase Firestore** | Real-time reactive document store with offline caching |
 | **Authentication** | **Firebase Auth** | Secure user credentials and session management |
 | **Media CDN** | **Cloudinary** | Audio streaming distribution and CDN image optimization |
-| **Audio Fingerprinting**| **Shazam API** | Automated metadata recognition and catalog enrichment |
 | **Audio Processing** | **ffmpeg** + **yt-dlp** | Stream extraction, format transcoding, and normalization |
 
 ---
@@ -147,7 +149,7 @@ graph TD
 - **Flutter SDK**: `^3.22.0` or higher
 - **Dart SDK**: `^3.4.0` or higher
 - **Python**: `3.10` or `3.11`
-- **Docker** *(optional, for backend containerization)*
+- **FFmpeg**
 
 ---
 
@@ -190,7 +192,6 @@ Edit `cloud_functions/.env` with your provider keys:
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
 CLOUDINARY_API_SECRET=your_api_secret
-SHAZAM_KEYS=your_rapidapi_shazam_key
 FIREBASE_CREDENTIALS_JSON=../database/firebase-key.json
 PORT=7860
 ```
@@ -247,7 +248,7 @@ Run the backend seamlessly on your PC and access it anywhere without changing li
 3. **Stop Services**:
    - Double-click `stop_backend.bat`.
 4. **App Connection**:
-   - In the app's Ingestion screen, tap the status badge to switch between **Cloudflare / Tunnel** and **Local Wi-Fi (10.0.9.179:8080)** with a single tap.
+   - In the app's Ingestion screen, tap the status badge to switch between **Cloudflare / Tunnel** and **Local Wi-Fi ** with a single tap.
 
 ---
 
@@ -309,10 +310,13 @@ All configuration and secrets are maintained strictly via environment variables 
 |---|---|---|
 | `android/app/google-services.json` | Firebase Android configuration | `google-services.json.example` |
 | `database/firebase-key.json` | Firebase Admin SDK credentials | `database/firebase-key.json.example` |
-| `cloud_functions/.env` | Cloudinary, Shazam & API keys | `cloud_functions/.env.example` |
+| `cloud_functions/.env` | Cloudinary and API keys | `cloud_functions/.env.example` |
 | `assets/cookies/yt_cookies.txt` | YouTube session tokens (optional) | `assets/cookies/yt_cookies.txt.example` |
 
-Ensure that your local `.env` and `*.json` keys remain strictly uncommitted. `.gitignore` is comprehensively configured to safeguard these assets automatically.
+> [!WARNING]
+> **The Python server has no login.** Anyone who can reach its address can add or delete songs. Keep it on your own network; don't leave it running on a public tunnel. The native Android version fixes this with an API key.
+
+Only download music you have the right to use. Ensure that your local `.env` and `*.json` keys remain strictly uncommitted. `.gitignore` is comprehensively configured to safeguard these assets automatically.
 
 ---
 
@@ -330,14 +334,11 @@ Spotify_clone/
 ├── cloud_functions/                       # Python Ingestion & Processing Microservice
 │   ├── main.py                            # Flask server entrypoint & API endpoints
 │   ├── requirements.txt                   # Microservice dependencies
-│   ├── Dockerfile                         # Container definition for Docker deployments
+│   ├── README_DEPLOY.md                   # Deployment notes
 │   └── .env.example                       # Environment variables template
 │
 ├── database/                              # Database maintenance & ingestion utilities
-│   ├── clean_unnecessary_tags.py          # Firestore document cleanup utility
-│   ├── inspect_fields.py                  # Schema analyzer & field validator
-│   ├── sync_to_cloud.py                   # Local audio → Cloudinary sync utility
-│   ├── download_playlist.py               # Automated playlist batch downloader
+│   ├── edits/                             # Export, CSV import and cover upgrade scripts
 │   └── firebase-key.json.example          # Service account key template
 │
 ├── lib/                                   # Flutter Core Codebase
@@ -352,7 +353,7 @@ Spotify_clone/
 │   │   ├── library/                       # User library, liked songs, following artists
 │   │   ├── search/                        # Universal search & category browse
 │   │   ├── playlist/                      # Playlist detail, sorting, multi-select batch
-│   │   └── player/                        # Now Playing screen, queue, synced lyrics
+│   │   └── player/                        # Now Playing screen and queue
 │   ├── services/
 │   │   ├── firebase_service.dart          # Reactive Firestore streams & batch operations
 │   │   └── ingestion_service.dart         # Backend communication layer
