@@ -69,6 +69,7 @@ GoogleService-Info.plist
 assets/cookies/yt_cookies.txt
 cookies.txt
 **/cookies*.txt
+**/*_cookies.txt
 !*.example
 
 # ─── Python Virtual Environments & Cache ──────────────────────────────────────
