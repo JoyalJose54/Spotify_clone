@@ -125,15 +125,29 @@ class IngestionService {
     _workingBase = null;
   }
 
+  // ── Server key (must match INGEST_API_KEY in the server's .env) ──────────
+
+  /// The key typed in the app under Backend Connection, or empty when the built-in one is used.
+  static Future<String> getServerKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('backend_key')?.trim() ?? '';
+  }
+
+  static Future<void> updateServerKey(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('backend_key', key.trim());
+  }
+
   /// Only for our own server, as they carry its key.
-  static Map<String, String> get _headers {
+  static Future<Map<String, String>> _headers() async {
+    final typedKey = await getServerKey();
     final uid = FirebaseAuth.instance.currentUser?.uid;
     return {
       'Content-Type': 'application/json',
       'ngrok-skip-browser-warning': 'true',
       'User-Agent': 'SpotifyClone/1.0',
       // The server refuses requests without this key
-      'X-Api-Key': ServerConfig.key,
+      'X-Api-Key': typedKey.isNotEmpty ? typedKey : ServerConfig.key,
       // Tells the server whose waiting list to read
       if (uid != null) 'X-User-Id': uid,
     };
@@ -149,7 +163,7 @@ class IngestionService {
     };
     for (final base in candidates) {
       try {
-        final resp = await http.get(Uri.parse('$base/ping'), headers: _headers).timeout(const Duration(seconds: 4));
+        final resp = await http.get(Uri.parse('$base/ping'), headers: await _headers()).timeout(const Duration(seconds: 4));
         if (resp.statusCode == 200) {
           _workingBase = base;
           return true;
@@ -165,8 +179,8 @@ class IngestionService {
     if (await isBackendOnline()) await retryPendingDeletions();
   }
 
-  static const _refused = 'The server refused this app\'s key. Rebuild the app with the key from the '
-      'server\'s .env file in server_config.json.';
+  static const _refused = 'The server refused the key. Enter INGEST_API_KEY from the server\'s .env file '
+      'under Backend Connection.';
 
   // ── Main ingestion pipeline ──────────────────────────────────────────────
   static Future<IngestionResult> ingestSong({
@@ -196,7 +210,7 @@ class IngestionService {
       final resp = await http
           .post(
             Uri.parse('$base/ingest'),
-            headers: _headers,
+            headers: await _headers(),
             body: jsonEncode(body),
           )
           .timeout(const Duration(minutes: 5));
@@ -266,7 +280,7 @@ class IngestionService {
     try {
       final base = await _getBase();
       final resp = await http
-          .get(Uri.parse('$base/preview?video_id=$videoId'), headers: _headers)
+          .get(Uri.parse('$base/preview?video_id=$videoId'), headers: await _headers())
           .timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final url = (jsonDecode(resp.body) as Map)['url'] as String?;
@@ -285,7 +299,7 @@ class IngestionService {
     final http.Response resp;
     try {
       resp = await http
-          .get(Uri.parse('$base/search?q=${Uri.encodeQueryComponent(query)}'), headers: _headers)
+          .get(Uri.parse('$base/search?q=${Uri.encodeQueryComponent(query)}'), headers: await _headers())
           .timeout(const Duration(seconds: 40));
     } catch (e) {
       debugPrint('[Ingestion] Search error: $e');
@@ -321,7 +335,7 @@ class IngestionService {
     for (final deletion in _pendingDeletions(prefs)) {
       try {
         final resp = await http
-            .post(Uri.parse('${await _getBase()}/delete'), headers: _headers, body: deletion)
+            .post(Uri.parse('${await _getBase()}/delete'), headers: await _headers(), body: deletion)
             .timeout(const Duration(seconds: 30));
         if (resp.statusCode != 200) return;
       } catch (e) {
