@@ -99,3 +99,7 @@ joyal/
 cast_abc_scrubber_*.png
 ic_spotify_icon_rgb_green.webp
 
+# ─── Server key, and the installer that contains it ─────────────────────────────
+server_config.json
+dist/
+ngrok.exe

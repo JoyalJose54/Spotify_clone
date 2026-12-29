@@ -313,3 +313,52 @@ class LibraryItem {
     this.playlist,
   });
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WrappedStats  (Your Wrapped)
+// ─────────────────────────────────────────────────────────────────────────────
+class WrappedStats {
+  final int totalPlays;
+  final int songCount;
+  final int minutes;
+  final List<({Song song, int count})> topSongs;
+  final List<({String artist, int count})> topArtists;
+  final String topArtistImageUrl;
+
+  const WrappedStats({
+    required this.totalPlays,
+    required this.songCount,
+    required this.minutes,
+    required this.topSongs,
+    required this.topArtists,
+    required this.topArtistImageUrl,
+  });
+
+  factory WrappedStats.from(List<({Song song, int count})> plays) {
+    final sorted = [...plays]..sort((a, b) => b.count.compareTo(a.count));
+    final byArtist = <String, int>{};
+    for (final play in sorted) {
+      final artist = play.song.artist;
+      if (artist.isEmpty || artist == 'Unknown Artist') continue;
+      byArtist[artist] = (byArtist[artist] ?? 0) + play.count;
+    }
+    final artists = byArtist.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    var image = '';
+    if (artists.isNotEmpty) {
+      for (final play in sorted) {
+        if (play.song.artist == artists.first.key && play.song.imageUrl.isNotEmpty) {
+          image = play.song.imageUrl;
+          break;
+        }
+      }
+    }
+    return WrappedStats(
+      totalPlays: sorted.fold(0, (sum, p) => sum + p.count),
+      songCount: sorted.length,
+      minutes: sorted.fold(0, (sum, p) => sum + p.song.durationMs * p.count) ~/ 60000,
+      topSongs: sorted.take(5).toList(),
+      topArtists: artists.take(5).map((a) => (artist: a.key, count: a.value)).toList(),
+      topArtistImageUrl: image,
+    );
+  }
+}

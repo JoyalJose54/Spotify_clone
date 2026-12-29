@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/ingestion_service.dart';
 import '../services/firebase_service.dart';
 import '../models/models.dart';
+import '../utils/song_matcher.dart';
 
 class IngestionProvider extends ChangeNotifier {
   // ── CSV Ingestion State ────────────────────────────────────────────────────
@@ -22,8 +23,8 @@ class IngestionProvider extends ChangeNotifier {
   final Map<String, double> ingestionProgress = {};
   final Map<String, bool> doneVideoIds = {};
   final Set<String> fallbackVideoIds = {};
-  final Map<String, String?> libraryCheck = {};
-  bool checkingLibrary = false;
+  /// The library's copy of each search result, for results that have one.
+  final Map<String, LibraryMatch> libraryMatches = {};
 
   // Search tab persistent states
   String searchQuery = '';
@@ -138,8 +139,8 @@ class IngestionProvider extends ChangeNotifier {
         continue;
       }
 
-      // 2. Exact local duplicate detection (title + artist must both match)
-      final potentialDup = _findExactDuplicate(row.entry.title, row.entry.artist, cachedTracks);
+      // 2. Is the same recording in the library? The server checks again after finding the video.
+      final potentialDup = _findSureMatch(row.entry, cachedTracks);
       if (potentialDup != null) {
         row.status = EntryStatus.duplicate;
         row.message = 'Already in library (Linked)';
@@ -153,28 +154,7 @@ class IngestionProvider extends ChangeNotifier {
         continue;
       }
 
-      // 3. Client-side exact duplicate pre-check
-      try {
-        final existingId = await IngestionService.checkDuplicate(
-          title: row.entry.title,
-          artist: row.entry.artist,
-        );
-
-        if (existingId != null) {
-          row.status = EntryStatus.duplicate;
-          row.message = 'Already in library (Linked)';
-          row.trackId = existingId;
-          csvDoneCount = i + 1;
-          csvDupCount++;
-          notifyListeners();
-          try {
-            await FirebaseService.addTrackToPlaylist(targetPlaylistId, existingId);
-          } catch (_) {}
-          continue;
-        }
-      } catch (_) {}
-
-      // 4. Ingest New Song via Backend
+      // 3. Ingest New Song via Backend
       try {
         final result = await IngestionService.ingestSong(
           title: row.entry.title,
@@ -311,7 +291,7 @@ class IngestionProvider extends ChangeNotifier {
         row.message = 'Already in library (Linked)';
         row.status = EntryStatus.duplicate;
       } catch (e) {
-        print('Error linking duplicate track $trackId: $e');
+        debugPrint('Error linking duplicate track $trackId: $e');
       }
     }
     notifyListeners();
@@ -327,27 +307,9 @@ class IngestionProvider extends ChangeNotifier {
   Future<void> runSearchIngest({
     required YouTubeSearchResult r,
     required String? selectedPlaylistId,
-    required List<Song> cachedTracks,
     required void Function(String msg, {bool isError, IconData? icon}) showSnack,
     bool bypassDedup = false,
   }) async {
-    // Exact duplicate precheck
-    if (!bypassDedup) {
-      final preCheckedId = libraryCheck[r.videoId];
-      if (preCheckedId != null) {
-        try {
-          await FirebaseService.addTrackToPlaylist(selectedPlaylistId!, preCheckedId);
-          doneVideoIds[r.videoId] = true;
-          notifyListeners();
-          showSnack('Song already in library — added to playlist',
-              isError: true, icon: Icons.info_outline);
-        } catch (e) {
-          showSnack('Failed to add to playlist: $e', isError: true);
-        }
-        return;
-      }
-    }
-
     ingestingVideoIds.add(r.videoId);
     _simulateProgress(r.videoId);
     notifyListeners();
@@ -359,6 +321,7 @@ class IngestionProvider extends ChangeNotifier {
         playlistId: selectedPlaylistId,
         videoId: r.videoId,
         thumbnailUrl: r.thumbnailUrl,
+        durationSec: r.durationSec,
         bypassDedup: bypassDedup,
       );
 
@@ -396,31 +359,42 @@ class IngestionProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── Pre-check search results against library in background ──────────────────
-  Future<void> preCheckSearchResults(List<YouTubeSearchResult> results, List<Song> cachedTracks) async {
-    checkingLibrary = true;
-    notifyListeners();
+  // ── Songs that are already in the library ──────────────────────────────────
 
-    for (final r in results) {
-      final localMatch = _findMatchingLibrarySong(r, cachedTracks);
-      if (localMatch != null) {
-        libraryCheck[r.videoId] = localMatch.id;
-        notifyListeners();
-        continue;
-      }
-      try {
-        final existingId = await IngestionService.checkDuplicate(
-          title: r.title,
-          artist: r.artist,
-          videoId: r.videoId,
-        );
-        libraryCheck[r.videoId] = existingId;
-      } catch (_) {}
-      notifyListeners();
+  /// Marks the results that are already in the library. Runs again when the library changes.
+  void checkResultsAgainstLibrary(List<Song> library) {
+    libraryMatches.clear();
+    for (final r in searchResults) {
+      final matches = matchesFor(r, library);
+      if (matches.isNotEmpty) libraryMatches[r.videoId] = matches.first;
     }
-
-    checkingLibrary = false;
     notifyListeners();
+  }
+
+  static List<LibraryMatch> matchesFor(YouTubeSearchResult r, List<Song> library) => SongMatcher.findMatches(
+        title: r.title,
+        artist: r.artist,
+        durationMs: r.durationSec * 1000,
+        videoId: r.videoId,
+        library: library,
+      );
+
+  static Song? _findSureMatch(CsvEntry entry, List<Song> library) {
+    final matches = SongMatcher.findMatches(title: entry.title, artist: entry.artist, library: library);
+    return matches.isNotEmpty && matches.first.result.isSure ? matches.first.song : null;
+  }
+
+  /// Puts the library's own copy in the playlist instead of adding a second one.
+  Future<bool> useLibrarySong(YouTubeSearchResult r, Song song, String playlistId) async {
+    try {
+      await FirebaseService.addTrackToPlaylist(playlistId, song.id);
+      doneVideoIds[r.videoId] = true;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('[Ingestion] Could not add to the playlist: $e');
+      return false;
+    }
   }
 
   // ── Search tab progress simulation ──────────────────────────────────────────
@@ -441,145 +415,5 @@ class IngestionProvider extends ChangeNotifier {
         timer.cancel();
       }
     });
-  }
-
-  int _levenshteinDistance(String s1, String s2) {
-    if (s1 == s2) return 0;
-    if (s1.isEmpty) return s2.length;
-    if (s2.isEmpty) return s1.length;
-
-    List<int> v0 = List<int>.generate(s2.length + 1, (i) => i);
-    List<int> v1 = List<int>.filled(s2.length + 1, 0);
-
-    for (int i = 0; i < s1.length; i++) {
-      v1[0] = i + 1;
-      for (int j = 0; j < s2.length; j++) {
-        int cost = (s1[i] == s2[j]) ? 0 : 1;
-        v1[j + 1] = _min3(v1[j] + 1, v0[j + 1] + 1, v0[j] + cost);
-      }
-      for (int j = 0; j < v0.length; j++) {
-        v0[j] = v1[j];
-      }
-    }
-    return v0[s2.length];
-  }
-
-  int _min3(int a, int b, int c) {
-    int m = a < b ? a : b;
-    return m < c ? m : c;
-  }
-
-  bool _isFuzzyDuplicate(String titleA, String titleB) {
-    String cleanA = titleA.toLowerCase()
-        .replaceAll(RegExp(r'\(.*?\)'), '')
-        .replaceAll(RegExp(r'\[.*?\]'), '')
-        .replaceAll(RegExp(r'[^\w\s]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    String cleanB = titleB.toLowerCase()
-        .replaceAll(RegExp(r'\(.*?\)'), '')
-        .replaceAll(RegExp(r'\[.*?\]'), '')
-        .replaceAll(RegExp(r'[^\w\s]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    if (cleanA == cleanB) return true;
-    if (cleanA.isEmpty || cleanB.isEmpty) return false;
-
-    // 1. Levenshtein distance <= 2 (handles 1 or 2 letter typos)
-    if (_levenshteinDistance(cleanA, cleanB) <= 2) {
-      return true;
-    }
-
-    // 2. Word-based matching
-    final wordsA = cleanA.split(' ').where((w) => w.isNotEmpty).toList();
-    final wordsB = cleanB.split(' ').where((w) => w.isNotEmpty).toList();
-
-    if (wordsA.isEmpty || wordsB.isEmpty) return false;
-
-    // Check if first word matches (if first word length >= 4)
-    if (wordsA[0].length >= 4 && wordsA[0] == wordsB[0]) {
-      return true;
-    }
-
-    // Check if first 2 words match
-    if (wordsA.length >= 2 && wordsB.length >= 2) {
-      if (wordsA[0] == wordsB[0] && wordsA[1] == wordsB[1]) {
-        return true;
-      }
-    }
-
-    // Check if one title contains the other as a whole phrase (when both >= 4 chars)
-    if (cleanA.length >= 4 && cleanB.length >= 4) {
-      if (cleanA.contains(cleanB) || cleanB.contains(cleanA)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  /// Returns a library song when the title matches via our smart fuzzy/relaxed logic.
-  Song? _findExactDuplicate(String title, String artist, List<Song> existingSongs) {
-    for (final song in existingSongs) {
-      if (_isFuzzyDuplicate(title, song.title)) {
-        return song;
-      }
-    }
-    return null;
-  }
-
-  Song? _findMatchingLibrarySong(YouTubeSearchResult r, List<Song> library) {
-    for (final song in library) {
-      if (song.videoId.isNotEmpty && song.videoId == r.videoId) {
-        return song;
-      }
-    }
-
-    String cleanYtTitle = r.title.toLowerCase()
-        .replaceAll(RegExp(r'\(.*?\)'), '')
-        .replaceAll(RegExp(r'\[.*?\]'), '')
-        .replaceAll(RegExp(r'[^\w\s]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    final cleanYtArtist = r.artist.toLowerCase()
-        .replaceAll('official', '')
-        .replaceAll('vevo', '')
-        .replaceAll('topic', '')
-        .replaceAll(RegExp(r'[^\w\s]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    for (final song in library) {
-      final cleanSongTitle = song.title.toLowerCase()
-          .replaceAll(RegExp(r'[^\w\s]'), '')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-          
-      final cleanSongArtist = song.artist.toLowerCase()
-          .replaceAll(RegExp(r'[^\w\s]'), '')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-
-      // Case A: Strict match (clean title and clean artist match)
-      if (cleanSongTitle == cleanYtTitle && cleanSongArtist == cleanYtArtist) {
-        return song;
-      }
-
-      // Case B: Relaxed title-only match (useful for YouTube video variations of same song)
-      if (cleanSongTitle.length >= 4) {
-        final pattern = RegExp('\\b$cleanSongTitle\\b');
-        if (pattern.hasMatch(cleanYtTitle)) {
-          return song;
-        }
-      }
-    }
-    return null;
-  }
-
-  Song? checkPotentialDuplicatePublic(YouTubeSearchResult r, List<Song> existingSongs) {
-    return _findMatchingLibrarySong(r, existingSongs);
   }
 }

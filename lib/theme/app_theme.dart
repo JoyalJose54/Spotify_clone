@@ -170,6 +170,11 @@ class SpotifyToast {
     Color iconColor = SpotifyColors.green,
     Duration duration = const Duration(seconds: 2),
   }) {
+    // In the desktop window it sits above the player bar, so it doesn't cover the buttons
+    final width = MediaQuery.sizeOf(context).width;
+    final margin = width >= 900
+        ? EdgeInsets.fromLTRB((width - 420) / 2, 0, (width - 420) / 2, 108)
+        : const EdgeInsets.fromLTRB(24, 0, 24, 24);
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -198,7 +203,7 @@ class SpotifyToast {
           side: const BorderSide(color: Color(0xFF3E3E3E), width: 1),
         ),
         duration: duration,
-        margin: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        margin: margin,
       ),
     );
   }

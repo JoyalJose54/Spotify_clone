@@ -1,24 +1,10 @@
-Set WshShell = CreateObject("WScript.Shell")
-Dim fso, scriptDir, domainFile, domain
+' Starts the locked song server of the Android project, which both apps use.
+' The copy in this folder has no key check, so it must not be opened to the internet.
 Set fso = CreateObject("Scripting.FileSystemObject")
-scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-
-domain = "removal-magnolia-overhand.ngrok-free.dev"
-domainFile = scriptDir & "\ngrok_domain.txt"
-If fso.FileExists(domainFile) Then
-    Dim txt
-    Set txt = fso.OpenTextFile(domainFile, 1)
-    domain = Trim(txt.ReadLine)
-    txt.Close
+projects = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
+server = projects & "\Spotify_Native_Android\run_backend_silent.vbs"
+If fso.FileExists(server) Then
+    CreateObject("WScript.Shell").Run "wscript.exe """ & server & """", 0, False
+Else
+    MsgBox "The Android project was not found next to this folder.", 48, "Song server"
 End If
-
-' 1. Start Python backend silently
-WshShell.CurrentDirectory = scriptDir & "\cloud_functions"
-WshShell.Run "cmd /c python main.py", 0, False
-
-' 2. Wait 2 seconds and launch Ngrok tunnel silently
-WScript.Sleep 2000
-WshShell.Run "cmd /c ngrok http --domain=" & domain & " 8080", 0, False
-
-Set WshShell = Nothing
-Set fso = Nothing

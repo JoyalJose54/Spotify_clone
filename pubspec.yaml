@@ -55,6 +55,12 @@ dependencies:
   csv: ^8.0.0
   path_provider: ^2.1.5
   video_player: ^2.11.1
+  media_kit: ^1.2.6         # sound on Windows, with the equalizer
+  media_kit_libs_windows_audio: ^1.0.9
+  image: '>=4.5.0 <4.11.0'  # used by media_kit; 4.11.0 doesn't build with archive 4.2.0
+  unorm_dart: ^0.3.0        # accents, for finding duplicates
+  crypto: ^3.0.3            # hashing the All Songs password
+  local_auth: ^2.3.0        # Windows Hello, for "Forgot password?"
 
 dev_dependencies:
   flutter_test:
