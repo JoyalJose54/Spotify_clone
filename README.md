@@ -248,11 +248,16 @@ The song server refuses requests without its secret key. You can enter the key i
 # 1. Copy the template, then put the server's INGEST_API_KEY in it
 copy server_config.json.example server_config.json
 
-# 2. Build the app, or the installer (dist\SpotifySetup.exe, needs NSIS)
+# 2. Build the app, or the installers (needs NSIS)
 .\build_windows_release.bat
 .\build_windows_installer.bat
 ```
-> The key ends up inside the built app and installer. Only give those to people you trust, and don't upload them.
+The second script makes two installers in `dist`:
+
+| File | For | Server key |
+|---|---|---|
+| `SpotifySetup.exe` | Sharing | Not included. The app plays music, but can't add songs unless a key is typed in |
+| `SpotifySetup-Private.exe` | Your own computers | Included, so never share or upload it |
 
 The server is the one in the [Android project](https://github.com/JoyalJose54/Spotify_Native_Android). The app looks for it on this PC first, then through the tunnel. `run_backend.bat` starts that one when both projects are in the same folder, and this project's own server otherwise.
 

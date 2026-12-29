@@ -11,9 +11,10 @@ Unicode True
 ; Application Metadata
 ; -----------------------------------------------------------------------------
 !define APP_NAME        "Spotify"
-!define APP_PUBLISHER   "Spotify"
-!define APP_VERSION     "1.0.0"
-!define APP_VERSION_NUM "1.0.0.2"
+; Not made by Spotify, so the publisher must not say that
+!define APP_PUBLISHER   "Joyal Jose"
+!define APP_VERSION     "1.1.0"
+!define APP_VERSION_NUM "1.1.0.0"
 !define APP_EXE         "Spotify.exe"
 !define UNINST_KEY      "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spotify"
 !define APP_REG_KEY     "Software\SpotifyClone"
@@ -23,7 +24,11 @@ Unicode True
 !define CRT_DIR         "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.51.36231\x64\Microsoft.VC145.CRT"
 
 Name "${APP_NAME}"
-OutFile "..\dist\SpotifySetup.exe"
+; build_windows_installer.bat gives the name, see there
+!ifndef OUT_NAME
+  !define OUT_NAME "SpotifySetup-Private.exe"
+!endif
+OutFile "..\dist\${OUT_NAME}"
 InstallDir "$PROGRAMFILES64\Spotify"
 InstallDirRegKey HKLM "${APP_REG_KEY}" "Install_Dir"
 RequestExecutionLevel admin
@@ -164,7 +169,8 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\Uninstall.exe"
-  RMDir /r "$INSTDIR"
+  ; Without /r, so nothing else in a folder the user chose is deleted
+  RMDir "$INSTDIR"
 
   ; Remove registry entries
   DeleteRegKey HKLM "${UNINST_KEY}"
