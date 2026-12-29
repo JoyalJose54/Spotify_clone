@@ -1,15 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:audioplayers/audioplayers.dart' as ap;
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../config/server_config.dart';
 import 'firebase_service.dart';
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  Backend base URL – Termux / Local service (or custom override)
-// ─────────────────────────────────────────────────────────────────────────────
-const String _kBackendBase = String.fromEnvironment('BACKEND_BASE_URL', defaultValue: 'https://removal-magnolia-overhand.ngrok-free.dev');
+/// A message about the server that can be shown to the user as it is.
+class ServerException implements Exception {
+  final String message;
+  const ServerException(this.message);
+  @override
+  String toString() => message;
+}
 
 class IngestionResult {
   final bool   success;
@@ -85,21 +90,25 @@ class CsvEntryState {
 }
 
 class IngestionService {
-  static final _db = FirebaseFirestore.instance;
+  static const String localUrl = 'http://127.0.0.1:8080';
 
-  static const String cloudflareUrl = 'https://removal-magnolia-overhand.ngrok-free.dev';
-  static const String localWifiUrl   = 'http://10.0.9.179:8080';
+  static bool get _isDesktop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
+  /// The address that answered last, until the app is closed.
+  static String? _workingBase;
 
-  // ── Backend URL (reads from SharedPreferences so user can override) ──────
-  static Future<String> _getBase() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('backend_url')?.trim();
-    if (saved != null && saved.isNotEmpty) {
-      return saved.endsWith('/') ? saved.substring(0, saved.length - 1) : saved;
-    }
-    return _kBackendBase;
+  /// The address the user typed in, or null.
+  static Future<String?> _savedBase() async {
+    final saved = (await SharedPreferences.getInstance()).getString('backend_url')?.trim() ?? '';
+    // Old addresses that are gone. Someone else may get them one day, so the key must not go there.
+    const gone = ['trycloudflare.com', 'removal-magnolia-overhand', '10.0.9.179', '10.0.2.23'];
+    if (saved.isEmpty || gone.any(saved.contains)) return null;
+    return saved.endsWith('/') ? saved.substring(0, saved.length - 1) : saved;
   }
+
+  // The server runs on this PC, or on another one that is reached through the tunnel
+  static Future<String> _getBase() async =>
+      _workingBase ?? await _savedBase() ?? (_isDesktop ? localUrl : ServerConfig.tunnelUrl);
 
   static Future<String> getActiveBackendUrl() => _getBase();
 
@@ -107,15 +116,18 @@ class IngestionService {
     final prefs = await SharedPreferences.getInstance();
     var clean = url.trim();
     if (clean.isNotEmpty && !clean.startsWith('http://') && !clean.startsWith('https://')) {
-      clean = 'https://$clean';
+      clean = 'http://$clean';
     }
     while (clean.endsWith('/')) {
       clean = clean.substring(0, clean.length - 1);
     }
     await prefs.setString('backend_url', clean);
+    _workingBase = null;
   }
 
   // ── Server key (must match INGEST_API_KEY in the server's .env) ──────────
+
+  /// The key typed in the app under Backend Connection, or empty when the built-in one is used.
   static Future<String> getServerKey() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('backend_key')?.trim() ?? '';
@@ -126,24 +138,49 @@ class IngestionService {
     await prefs.setString('backend_key', key.trim());
   }
 
-  static Future<Map<String, String>> _headers() async => {
-    'Content-Type': 'application/json',
-    'X-Api-Key': await getServerKey(),
-    'ngrok-skip-browser-warning': 'true',
-    'User-Agent': 'SpotifyClone/1.0',
-  };
-
-  static Future<bool> isBackendOnline() async {
-    try {
-      final base = await _getBase();
-      final resp = await http
-          .get(Uri.parse('$base/ping'), headers: await _headers())
-          .timeout(const Duration(seconds: 25));
-      return resp.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
+  /// Only for our own server, as they carry its key.
+  static Future<Map<String, String>> _headers() async {
+    final typedKey = await getServerKey();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    return {
+      'Content-Type': 'application/json',
+      'ngrok-skip-browser-warning': 'true',
+      'User-Agent': 'SpotifyClone/1.0',
+      // The server refuses requests without this key
+      'X-Api-Key': typedKey.isNotEmpty ? typedKey : ServerConfig.key,
+      // Tells the server whose waiting list to read
+      if (uid != null) 'X-User-Id': uid,
+    };
   }
+
+  /// Looks for the server on this PC first, then through the tunnel.
+  static Future<bool> isBackendOnline() async {
+    final candidates = {
+      if (_workingBase != null) _workingBase!,
+      if (await _savedBase() case final saved?) saved,
+      if (_isDesktop) localUrl,
+      ServerConfig.tunnelUrl,
+    };
+    for (final base in candidates) {
+      try {
+        final resp = await http.get(Uri.parse('$base/ping'), headers: await _headers()).timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          _workingBase = base;
+          return true;
+        }
+      } catch (_) {}
+    }
+    _workingBase = null;
+    return false;
+  }
+
+  /// Finds the server, tells it whose waiting list to read, and sends deletions made while it was off.
+  static Future<void> greetServer() async {
+    if (await isBackendOnline()) await retryPendingDeletions();
+  }
+
+  static const _refused = 'The server refused the key. Enter INGEST_API_KEY from the server\'s .env file '
+      'under Backend Connection.';
 
   // ── Main ingestion pipeline ──────────────────────────────────────────────
   static Future<IngestionResult> ingestSong({
@@ -152,6 +189,7 @@ class IngestionService {
     String? playlistId,
     String? videoId,
     String? thumbnailUrl,
+    int durationSec = 0,
     bool bypassDedup = false,
     void Function(IngestionStep step)? onProgress,
   }) async {
@@ -165,6 +203,7 @@ class IngestionService {
         if (playlistId != null && playlistId.isNotEmpty) 'playlist_id': playlistId,
         if (videoId    != null && videoId.isNotEmpty)    'video_id':    videoId,
         if (thumbnailUrl != null && thumbnailUrl.isNotEmpty) 'thumbnail_url': thumbnailUrl,
+        if (durationSec > 0) 'duration_sec': durationSec,
         'bypass_dedup': bypassDedup,
       };
 
@@ -177,11 +216,7 @@ class IngestionService {
           .timeout(const Duration(minutes: 5));
 
       if (resp.statusCode != 200) {
-        if (resp.statusCode == 524) {
-          return IngestionResult.error(
-            'Cloudflare 100s timeout (Error 524). Song is still processing on PC in background.',
-          );
-        }
+        if (resp.statusCode == 401) return IngestionResult.error(_refused);
         try {
           final errData = jsonDecode(resp.body) as Map<String, dynamic>;
           return IngestionResult.error(errData['error'] as String? ?? 'Backend error ${resp.statusCode}');
@@ -207,7 +242,7 @@ class IngestionService {
       );
     } on SocketException {
       return IngestionResult.error(
-        'Cannot reach backend.\n\nMake sure the Python backend is running:\n  cd cloud_functions\n  python main.py',
+        'The song server is off. Start it, or save the song for later.',
       );
     } catch (e) {
       return IngestionResult.error('Ingestion failed: $e');
@@ -257,70 +292,60 @@ class IngestionService {
   }
 
   // ── YouTube search (still via backend /search endpoint) ─────────────────
+  /// Throws a [ServerException] when the server is off or refuses, so that isn't shown as "no results".
   static Future<List<YouTubeSearchResult>> searchYouTube(String query) async {
     if (query.trim().isEmpty) return [];
+    final base = await _getBase();
+    final http.Response resp;
     try {
-      final base = await _getBase();
-      final resp = await http
-          .get(Uri.parse('$base/search?q=${Uri.encodeComponent(query)}'), headers: await _headers())
-          .timeout(const Duration(seconds: 15));
-      if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final list = data['results'] as List? ?? [];
-        return list.map((e) => YouTubeSearchResult.fromJson(e as Map<String, dynamic>)).toList();
-      }
-    } catch (_) {}
-    return [];
-  }
-
-  // ── Delete a track ───────────────────────────────────────────────────────
-  static Future<bool> deleteTrack(String trackId) async {
-    try {
-      final base = await _getBase();
-      final resp = await http
-          .post(
-            Uri.parse('$base/delete'),
-            headers: await _headers(),
-            body: jsonEncode({'track_id': trackId}),
-          )
-          .timeout(const Duration(seconds: 30));
-      return resp.statusCode == 200;
-    } catch (_) {
-      return false;
+      resp = await http
+          .get(Uri.parse('$base/search?q=${Uri.encodeQueryComponent(query)}'), headers: await _headers())
+          .timeout(const Duration(seconds: 40));
+    } catch (e) {
+      debugPrint('[Ingestion] Search error: $e');
+      throw const ServerException('The song server is off. You can save the song for later.');
     }
+    if (resp.statusCode == 401) throw const ServerException(_refused);
+    if (resp.statusCode != 200) throw ServerException('The search failed (error ${resp.statusCode}).');
+    final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    return (data['results'] as List? ?? [])
+        .map((e) => YouTubeSearchResult.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
-  // ── Duplicate check (direct Firestore, still fast) ───────────────────────
-  static Future<String?> checkDuplicate({required String title, required String artist, String? videoId}) async {
-    try {
-      if (videoId != null && videoId.isNotEmpty) {
-        final snap = await _db
-            .collection('tracks')
-            .where('video_id', isEqualTo: videoId)
-            .limit(1)
-            .get(const GetOptions(source: Source.server))
-            .timeout(const Duration(seconds: 10));
-        if (snap.docs.isNotEmpty) return snap.docs.first.id;
+  // ── Deleting a song's files ──────────────────────────────────────────────
+
+  /// Asks the server to delete a song's audio and cover. Remembered until the server confirms, as it
+  /// may be switched off right now.
+  static Future<void> deleteTrackFiles(String trackId,
+      {required String audioPublicId, required String coverPublicId}) async {
+    if (audioPublicId.isEmpty && coverPublicId.isEmpty) return;
+    final deletion = jsonEncode(
+        {'track_id': trackId, 'audio_public_id': audioPublicId, 'cover_public_id': coverPublicId});
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('pending_deletions', [..._pendingDeletions(prefs), deletion]);
+    await retryPendingDeletions();
+  }
+
+  static List<String> _pendingDeletions(SharedPreferences prefs) =>
+      prefs.getStringList('pending_deletions') ?? [];
+
+  static Future<void> retryPendingDeletions() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final deletion in _pendingDeletions(prefs)) {
+      try {
+        final resp = await http
+            .post(Uri.parse('${await _getBase()}/delete'), headers: await _headers(), body: deletion)
+            .timeout(const Duration(seconds: 30));
+        if (resp.statusCode != 200) return;
+      } catch (e) {
+        debugPrint('[Ingestion] The files are deleted later: $e');
+        return;
       }
-      final titleLc  = _normalize(title);
-      final artistLc = _normalize(artist);
-      final snap2 = await _db
-          .collection('tracks')
-          .where('title_lc',  isEqualTo: titleLc)
-          .where('artist_lc', isEqualTo: artistLc)
-          .limit(1)
-          .get(const GetOptions(source: Source.server))
-          .timeout(const Duration(seconds: 10));
-      if (snap2.docs.isNotEmpty) return snap2.docs.first.id;
-      return null;
-    } catch (_) { return null; }
-  }
-
-  static String _normalize(String s) {
-    s = s.toLowerCase().trim();
-    s = s.replaceAll(RegExp(r'[^\w\s]'), '');
-    s = s.replaceAll(RegExp(r'\s+'), ' ');
-    return s;
+      // Read again, as another song may have been deleted meanwhile
+      await prefs.setStringList(
+          'pending_deletions', _pendingDeletions(prefs).where((d) => d != deletion).toList());
+    }
   }
 
   // ── CSV parsing ──────────────────────────────────────────────────────────

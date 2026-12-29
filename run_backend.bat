@@ -1,4 +1,11 @@
 @echo off
+rem Starts the song server of the Android project when it's next to this folder. It's newer and both apps use it.
+set "SERVER=%~dp0..\Spotify_Native_Android\run_ngrok_backend.bat"
+if exist "%SERVER%" (
+    call "%SERVER%"
+    exit /b
+)
+
 title Spotify Ingestion Backend (PC + Cloudflare Tunnel)
 echo ========================================================
 echo   Starting Spotify Ingestion Backend on PC

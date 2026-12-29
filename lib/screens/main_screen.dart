@@ -6,7 +6,10 @@ import 'home/home_screen.dart';
 import 'library/library_screen.dart';
 import 'search/search_screen.dart';
 import '../widgets/mini_player.dart';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
+import 'desktop/desktop_scaffold.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -31,6 +34,13 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux) ||
+        MediaQuery.of(context).size.width >= 900;
+
+    if (isDesktop) {
+      return const SpotifyDesktopScaffold();
+    }
+
     return PopScope(
       canPop: _currentIndex == 0,
       onPopInvokedWithResult: (bool didPop, Object? result) {

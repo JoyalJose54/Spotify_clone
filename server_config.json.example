@@ -1,0 +1,4 @@
+{
+  "SERVER_KEY": "the INGEST_API_KEY value from the server's cloud_functions/.env",
+  "SERVER_URL": "https://your-tunnel-address"
+}

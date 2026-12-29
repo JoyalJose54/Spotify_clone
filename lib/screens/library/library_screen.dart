@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
+import '../desktop/widgets/library_lock_dialog.dart';
 import '../../models/models.dart';
 import '../../providers/app_provider.dart';
 import '../../services/firebase_service.dart';
@@ -211,54 +212,14 @@ class _AllTracksRow extends StatelessWidget {
   }
 }
 
-void showPasswordChallenge(BuildContext context, Playlist playlist, {bool isFromLibrary = false}) {
-  final TextEditingController ctrl = TextEditingController();
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      backgroundColor: SpotifyColors.surface,
-      title: Text('Protected Library', 
-          style: SpotifyFonts.title(color: Colors.white, fontSize: 18)),
-      content: TextField(
-        controller: ctrl,
-        obscureText: true,
-        style: SpotifyFonts.regular(color: Colors.white),
-        decoration: InputDecoration(
-          hintText: 'Enter Password',
-          hintStyle: SpotifyFonts.regular(color: SpotifyColors.lightGrey),
-          enabledBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1))),
-          focusedBorder: const UnderlineInputBorder(
-              borderSide: BorderSide(color: SpotifyColors.green)),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text('CANCEL', style: SpotifyFonts.bold(color: SpotifyColors.lightGrey)),
-        ),
-        TextButton(
-          onPressed: () {
-            if (ctrl.text == 'm03mj') {
-              Navigator.pop(context);
-              Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => PlaylistDetailScreen(
-                      playlist: playlist,
-                      isFromLibrary: isFromLibrary,
-                    ),
-                  ));
-            } else {
-              Navigator.pop(context);
-              SpotifyToast.show(context, 'Access Denied', icon: Icons.lock_outline, iconColor: Colors.redAccent);
-            }
-          },
-          child: Text('UNLOCK', style: SpotifyFonts.bold(color: SpotifyColors.green)),
-        ),
-      ],
-    ),
-  );
+/// Opens All Songs after the user's password. The password is chosen on this device, see LibraryLock.
+Future<void> showPasswordChallenge(BuildContext context, Playlist playlist, {bool isFromLibrary = false}) async {
+  if (!await unlockLibrary(context) || !context.mounted) return;
+  Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlaylistDetailScreen(playlist: playlist, isFromLibrary: isFromLibrary),
+      ));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

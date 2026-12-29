@@ -1,14 +1,21 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
+import '../../providers/desktop_navigation_provider.dart';
 import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../services/ingestion_service.dart';
+import '../../config/server_config.dart';
 import '../../services/firebase_service.dart';
+import '../../services/waiting_list_service.dart';
+import '../../utils/song_matcher.dart';
+import '../../widgets/duplicate_choice_dialog.dart';
+import 'waiting_list_tab.dart';
 import '../../theme/app_theme.dart';
 import '../../providers/app_provider.dart';
 import '../../providers/ingestion_provider.dart';
@@ -37,22 +44,51 @@ class _IngestionPageState extends State<IngestionPage>
   List<Song>      _cachedTracks = [];
   String?         _selectedPlaylist;
   bool            _loadingPlaylists = true;
+  WaitingSongs    _waiting = const WaitingSongs();
+  StreamSubscription<List<Song>>?   _librarySub;
+  StreamSubscription<WaitingSongs>? _waitingSub;
+  bool            _isCheckingStatus = false;
 
   @override
   void initState() {
     super.initState();
-    _tab = TabController(length: 2, vsync: this);
+    _tab = TabController(length: 3, vsync: this);
     _loadPlaylistsAndTracks();
     _checkBackendStatus();
-    _statusTimer = Timer.periodic(const Duration(seconds: 4), (_) => _checkBackendStatus());
+    _statusTimer = Timer.periodic(const Duration(seconds: 8), (_) => _checkBackendStatus());
+    // Kept up to date, so a song added just now is also recognised
+    _librarySub = FirebaseService.streamAllTracks().listen((songs) {
+      if (!mounted) return;
+      setState(() => _cachedTracks = songs);
+      context.read<IngestionProvider>().checkResultsAgainstLibrary(songs);
+    }, onError: (e) => debugPrint('[Ingestion] Library error: $e'));
+    _waitingSub = WaitingListService.stream().listen((list) {
+      if (mounted) setState(() => _waiting = list);
+    });
   }
 
   Future<void> _checkBackendStatus() async {
+    if (_isCheckingStatus) return;
+    _isCheckingStatus = true;
     final online = await IngestionService.isBackendOnline();
+    _isCheckingStatus = false;
+    if (online && _isBackendOnline != true) IngestionService.retryPendingDeletions();
     if (!mounted) return;
     setState(() {
       _isBackendOnline = online;
     });
+  }
+
+  Future<void> _changeWaitingList(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (e) {
+      debugPrint('[WaitingList] $e');
+      if (mounted) {
+        SpotifyToast.show(context, "Couldn't change the waiting list",
+            icon: Icons.error_outline, iconColor: Colors.redAccent);
+      }
+    }
   }
 
   Future<void> _showBackendSettingsDialog() async {
@@ -79,8 +115,8 @@ class _IngestionPageState extends State<IngestionPage>
     await showDialog<void>(
       context: context,
       builder: (dCtx) {
-        final isCloud = currentUrl == IngestionService.cloudflareUrl;
-        final isLocal = currentUrl == IngestionService.localWifiUrl;
+        final isCloud = currentUrl == ServerConfig.tunnelUrl;
+        final isLocal = currentUrl == IngestionService.localUrl;
 
         return AlertDialog(
           backgroundColor: const Color(0xFF1E1E1E),
@@ -120,7 +156,9 @@ class _IngestionPageState extends State<IngestionPage>
                   cursorColor: SpotifyColors.green,
                   decoration: InputDecoration(
                     labelText: 'Server key',
-                    helperText: "INGEST_API_KEY from the server's .env",
+                    helperText: ServerConfig.hasKey
+                        ? 'Leave empty to use the key built into the app'
+                        : "INGEST_API_KEY from the server's .env",
                     helperStyle: SpotifyFonts.regular(color: Colors.grey, fontSize: 11),
                     labelStyle: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 11),
                     focusedBorder: const OutlineInputBorder(
@@ -133,9 +171,9 @@ class _IngestionPageState extends State<IngestionPage>
                 ),
                 const SizedBox(height: 14),
 
-                // Option 1: Cloudflare / Tunnel (Default)
+                // Option 1: the server on another PC, through the tunnel
                 InkWell(
-                  onTap: () => applyUrl(dCtx, IngestionService.cloudflareUrl, 'Cloudflare Tunnel'),
+                  onTap: () => applyUrl(dCtx, ServerConfig.tunnelUrl, 'Internet Tunnel'),
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
                     padding: const EdgeInsets.all(12),
@@ -169,7 +207,7 @@ class _IngestionPageState extends State<IngestionPage>
                               Row(
                                 children: [
                                   Text(
-                                    'Use Cloudflare',
+                                    'Internet Tunnel',
                                     style: SpotifyFonts.regular(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold,
@@ -184,7 +222,7 @@ class _IngestionPageState extends State<IngestionPage>
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
-                                      'Default',
+                                      'Other PC',
                                       style: SpotifyFonts.regular(
                                         color: SpotifyColors.green,
                                         fontSize: 10,
@@ -196,7 +234,7 @@ class _IngestionPageState extends State<IngestionPage>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                IngestionService.cloudflareUrl,
+                                ServerConfig.tunnelUrl,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 11),
@@ -212,9 +250,9 @@ class _IngestionPageState extends State<IngestionPage>
                 ),
                 const SizedBox(height: 10),
 
-                // Option 2: Local Wi-Fi
+                // Option 2: the server on this PC
                 InkWell(
-                  onTap: () => applyUrl(dCtx, IngestionService.localWifiUrl, 'Local Wi-Fi'),
+                  onTap: () => applyUrl(dCtx, IngestionService.localUrl, 'Local PC Backend'),
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
                     padding: const EdgeInsets.all(12),
@@ -248,7 +286,7 @@ class _IngestionPageState extends State<IngestionPage>
                               Row(
                                 children: [
                                   Text(
-                                    'Local Wi-Fi',
+                                    'Local PC Backend',
                                     style: SpotifyFonts.regular(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold,
@@ -275,7 +313,7 @@ class _IngestionPageState extends State<IngestionPage>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                IngestionService.localWifiUrl,
+                                IngestionService.localUrl,
                                 style: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 11),
                               ),
                             ],
@@ -309,7 +347,7 @@ class _IngestionPageState extends State<IngestionPage>
                   style: SpotifyFonts.regular(color: Colors.white, fontSize: 13),
                   cursorColor: SpotifyColors.green,
                   decoration: InputDecoration(
-                    hintText: 'http://10.0.9.179:8080',
+                    hintText: 'http://10.0.2.23:8080',
                     hintStyle: SpotifyFonts.regular(color: Colors.grey, fontSize: 12),
                     labelText: 'Custom Server URL',
                     labelStyle: SpotifyFonts.regular(color: SpotifyColors.lightGrey, fontSize: 11),
@@ -363,7 +401,6 @@ class _IngestionPageState extends State<IngestionPage>
   Future<void> _loadPlaylistsAndTracks() async {
     try {
       final snap = await FirebaseService.fetchUserPlaylists();
-      final tracks = await FirebaseService.fetchAllTracks();
       if (!mounted) return;
 
       final provider = context.read<IngestionProvider>();
@@ -373,7 +410,6 @@ class _IngestionPageState extends State<IngestionPage>
 
       setState(() {
         _playlists        = snap;
-        _cachedTracks     = tracks;
         _loadingPlaylists = false;
       });
     } catch (_) {
@@ -388,6 +424,8 @@ class _IngestionPageState extends State<IngestionPage>
   @override
   void dispose() {
     _statusTimer?.cancel();
+    _librarySub?.cancel();
+    _waitingSub?.cancel();
     _tab.dispose();
     super.dispose();
   }
@@ -499,6 +537,7 @@ class _IngestionPageState extends State<IngestionPage>
   @override
   Widget build(BuildContext context) {
     final isOnline = _isBackendOnline;
+    final unfinished = _waiting.songs.where((s) => !s.isFinished).length;
     final statusColor = isOnline == null
         ? Colors.orange
         : (isOnline ? SpotifyColors.green : const Color(0xFFFF4B4B));
@@ -517,7 +556,16 @@ class _IngestionPageState extends State<IngestionPage>
           child: Center(
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
-              onTap: () => Navigator.pop(context),
+              onTap: () {
+                // On Windows desktop, go home instead of popping app route
+                if (!kIsWeb && Platform.isWindows) {
+                  try {
+                    context.read<DesktopNavigationProvider>().goHome();
+                    return;
+                  } catch (_) {}
+                }
+                Navigator.pop(context);
+              },
               child: Container(
                 width: 38,
                 height: 38,
@@ -677,8 +725,8 @@ class _IngestionPageState extends State<IngestionPage>
               unselectedLabelColor: Colors.white70,
               labelStyle: SpotifyFonts.bold(fontSize: 12.5),
               unselectedLabelStyle: SpotifyFonts.bold(fontSize: 12.5),
-              tabs: const [
-                Tab(
+              tabs: [
+                const Tab(
                   height: 42,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -689,10 +737,16 @@ class _IngestionPageState extends State<IngestionPage>
                     ],
                   ),
                 ),
-                Tab(
+                const Tab(
                   height: 42,
                   child: Center(
                     child: Text('Online Search'),
+                  ),
+                ),
+                Tab(
+                  height: 42,
+                  child: Center(
+                    child: Text(unfinished > 0 ? 'Waiting ($unfinished)' : 'Waiting'),
                   ),
                 ),
               ],
@@ -727,6 +781,12 @@ class _IngestionPageState extends State<IngestionPage>
               selectedPlaylist: _selectedPlaylist,
               loadingPlaylists: _loadingPlaylists,
               onPlaylistChanged: _handlePlaylistSelection,
+              isServerOff: _isBackendOnline == false,
+            ),
+            WaitingListTab(
+              list: _waiting,
+              onRetry: (song) => _changeWaitingList(() => WaitingListService.retry(song)),
+              onRemove: (songs) => _changeWaitingList(() => WaitingListService.remove(songs)),
             ),
           ],
         ),
@@ -1422,8 +1482,10 @@ class _SearchTab extends StatefulWidget {
   final String?               selectedPlaylist;
   final bool                  loadingPlaylists;
   final ValueChanged<String?> onPlaylistChanged;
+  final bool                  isServerOff;
 
   const _SearchTab({
+    required this.isServerOff,
     required this.playlists,
     required this.cachedTracks,
     required this.selectedPlaylist,
@@ -1460,18 +1522,71 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
     await _stopPreview();
     if (!mounted) return;
 
+    if (!WaitingListService.isYouTubeLink(q)) {
+      final matches = SongMatcher.findMatchesForQuery(q, widget.cachedTracks);
+      if (matches.isNotEmpty) {
+        final choice = await showDuplicateChoice(context, matches: matches, goOnLabel: 'Search anyway');
+        if (choice == null || !mounted) return;
+      }
+    }
     provider.setSearchSearching(true);
 
-    final res = await IngestionService.searchYouTube(q);
+    try {
+      final res = await IngestionService.searchYouTube(q);
+      if (!mounted) return;
+      provider.setSearchResults(q, res, res.isEmpty ? 'No results found for "$q"' : null);
+      provider.checkResultsAgainstLibrary(widget.cachedTracks);
+    } on ServerException catch (e) {
+      provider.setSearchResults(q, [], e.message);
+    } catch (e) {
+      provider.setSearchResults(q, [], 'The search failed. Please try again.');
+    }
+  }
+
+  Future<void> _saveForLater() async {
+    final query = _ctrl.text.trim();
+    if (query.isEmpty) return;
+    final playlist = widget.playlists.where((p) => p.id == widget.selectedPlaylist).firstOrNull;
+    if (playlist == null) {
+      _showSnack('Please select a playlist first', isError: true, icon: Icons.playlist_add);
+      return;
+    }
+    final isLink = WaitingListService.isYouTubeLink(query);
+    final videoId = WaitingListService.videoIdIn(query) ?? '';
+    if (isLink && videoId.isEmpty) {
+      _showSnack('That link is not a single YouTube video', isError: true);
+      return;
+    }
+    final details = isLink ? await WaitingListService.videoDetails(videoId) : null;
     if (!mounted) return;
 
-    String? errorMsg;
-    if (res.isEmpty) errorMsg = 'No results found for "$q"';
-    provider.setSearchResults(q, res, errorMsg);
+    final matches = isLink
+        ? SongMatcher.findMatches(
+            title: details?.title ?? '', artist: details?.artist ?? '', videoId: videoId, library: widget.cachedTracks)
+        : SongMatcher.findMatchesForQuery(query, widget.cachedTracks);
+    if (matches.isNotEmpty) {
+      final choice = await showDuplicateChoice(context, matches: matches, goOnLabel: 'Save anyway');
+      if (choice == null || !mounted) return;
+    }
 
-    // Pre-check all results against library and Firestore in the background
-    if (res.isNotEmpty) {
-      provider.preCheckSearchResults(res, widget.cachedTracks);
+    try {
+      final sent = await WaitingListService.save(WaitingSong(
+        title: isLink ? details?.title ?? '' : query,
+        artist: details?.artist ?? '',
+        videoId: videoId,
+        thumbnailUrl: isLink ? WaitingListService.thumbnail(videoId) : '',
+        playlistId: playlist.id,
+        playlistName: playlist.name,
+      ));
+      if (!mounted) return;
+      _ctrl.clear();
+      setState(() {});
+      _showSnack(sent
+          ? 'Saved. It\'s added when the song server is on.'
+          : 'Not sent yet. Keep the app open until you have internet.');
+    } catch (e) {
+      debugPrint('[WaitingList] $e');
+      if (mounted) _showSnack('Couldn\'t save it', isError: true);
     }
   }
 
@@ -1501,26 +1616,26 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
       if (!mounted) return;
     }
 
-    final potentialDup = provider.checkPotentialDuplicatePublic(r, widget.cachedTracks);
-    final hasCloudDup = provider.libraryCheck[r.videoId] != null;
-
-    if (potentialDup != null || hasCloudDup) {
-      final dupTitle = potentialDup?.title ?? r.title;
-      final dupArtist = potentialDup?.artist ?? r.artist;
-      SpotifyDialog.show(
-        context: context,
-        title: 'Already in Library',
-        message: '"$dupTitle" by $dupArtist is already in your library.\n\nDo you still want to import this song?',
-        icon: Icons.warning_amber_rounded,
-        iconColor: Colors.amber,
-        confirmLabel: 'ADD ANYWAY',
-        cancelLabel: 'CANCEL',
-        onConfirm: () {
-          _runIngestPipeline(r, bypassDedup: true);
-        },
-      );
-    } else {
+    final playlistId = widget.selectedPlaylist!;
+    final matches = IngestionProvider.matchesFor(r, widget.cachedTracks);
+    if (matches.isEmpty) {
       _runIngestPipeline(r);
+      return;
+    }
+    final choice = await showDuplicateChoice(context,
+        matches: matches, goOnLabel: 'Add a second copy', useExistingLabel: 'Use the one I have');
+    if (!mounted) return;
+    switch (choice) {
+      case DuplicateChoice.useExisting:
+        final added = await provider.useLibrarySong(r, matches.first.song, playlistId);
+        if (!mounted) return;
+        added
+            ? _showSnack('Added your copy to the playlist')
+            : _showSnack('Couldn\'t add it to the playlist', isError: true);
+      case DuplicateChoice.goOn:
+        _runIngestPipeline(r, bypassDedup: true);
+      case null:
+        break;
     }
   }
 
@@ -1529,7 +1644,6 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
     provider.runSearchIngest(
       r: r,
       selectedPlaylistId: widget.selectedPlaylist,
-      cachedTracks: widget.cachedTracks,
       bypassDedup: bypassDedup,
       showSnack: (msg, {isError = false, IconData? icon}) {
         if (mounted) {
@@ -1692,6 +1806,7 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
                             ),
                             textInputAction: TextInputAction.search,
                             onSubmitted: (_) => _search(),
+                            onChanged: (_) => setState(() {}),
                             decoration: InputDecoration(
                               hintText: 'Search songs, artists, or paste URL...',
                               hintStyle: SpotifyFonts.regular(
@@ -1805,6 +1920,8 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
         ),
       ),
 
+      if (widget.isServerOff) SaveForLaterCard(query: _ctrl.text.trim(), onSave: _saveForLater),
+
       // ── Results List ───────────────────────────────────────────────────────
       Expanded(
         child: searching
@@ -1838,7 +1955,7 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
             : error != null
                 ? _EmptyHint(
                     icon: Icons.music_off_rounded,
-                    title: 'No results found',
+                    title: error.startsWith('No results') ? 'No results found' : 'Search failed',
                     body: error,
                   )
                 : results.isEmpty
@@ -1854,19 +1971,12 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
                         itemCount: results.length,
                         itemBuilder: (_, i) {
                           final r = results[i];
-                          final exactLocalMatch = widget.cachedTracks.any(
-                              (s) => s.videoId.isNotEmpty && s.videoId == r.videoId);
                           final isIngesting =
                               provider.ingestingVideoIds.contains(r.videoId);
                           final progress =
                               provider.ingestionProgress[r.videoId] ?? 0.0;
-                          final isDone =
-                              provider.doneVideoIds.containsKey(r.videoId) ||
-                                  exactLocalMatch;
-                          final isDup = exactLocalMatch ||
-                              (provider.doneVideoIds[r.videoId] == true);
-                          final preChecked =
-                              provider.libraryCheck.containsKey(r.videoId);
+                          final isDone = provider.doneVideoIds.containsKey(r.videoId);
+                          final isDup = provider.doneVideoIds[r.videoId] == true;
 
                           final isPlayingPreview = _previewVideoId == r.videoId;
 
@@ -1874,10 +1984,8 @@ class _SearchTabState extends State<_SearchTab> with AutomaticKeepAliveClientMix
                             key: ValueKey(r.videoId),
                             result: r,
                             isFallback: provider.fallbackVideoIds.contains(r.videoId),
-                            isLoading: isIngesting ||
-                                (!exactLocalMatch &&
-                                    !preChecked &&
-                                    provider.checkingLibrary),
+                            isLoading: isIngesting,
+                            libraryMatch: provider.libraryMatches[r.videoId],
                             progress: progress,
                             isDone: isDone,
                             isDup: isDup,
@@ -1976,6 +2084,7 @@ class _EqualizerBarsState extends State<_EqualizerBars>
 class _YoutubeResultTile extends StatelessWidget {
   final YouTubeSearchResult result;
   final bool isFallback;
+  final LibraryMatch? libraryMatch;
   final bool isLoading;
   final double progress;
   final bool isDone;
@@ -1989,6 +2098,7 @@ class _YoutubeResultTile extends StatelessWidget {
     super.key,
     required this.result,
     required this.isFallback,
+    required this.libraryMatch,
     required this.isLoading,
     required this.progress,
     required this.isDone,
@@ -2173,6 +2283,20 @@ class _YoutubeResultTile extends StatelessWidget {
                           ),
                         ],
                       ),
+                      if (libraryMatch case final match?) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          match.result.isSure
+                              ? '✓ Already in your library'
+                              : 'Might be in your library: ${match.song.title}',
+                          style: SpotifyFonts.bold(
+                            color: match.result.isSure ? SpotifyColors.green : Colors.amber,
+                            fontSize: 11.5,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ],
                   ),
                 ),

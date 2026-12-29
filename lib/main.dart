@@ -1,18 +1,22 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core/firebase_core.dart' hide FirebaseService;
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'providers/app_provider.dart';
+import 'providers/desktop_navigation_provider.dart';
 import 'providers/ingestion_provider.dart';
 import 'screens/auth/auth_screens.dart';
 import 'screens/login_screen.dart';
 import 'screens/guest_setup_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/splash_screen.dart';
+import 'services/downloads_service.dart';
+import 'services/firebase_service.dart';
+import 'services/ingestion_service.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -44,15 +48,21 @@ Future<void> main() async {
     await Firebase.initializeApp();
   }
 
-
+  await DownloadsService.instance.init();
+  // Finishes deletions made while the server was off, and tells the server whose waiting list to read
+  FirebaseService.authChanges.listen((user) {
+    if (user != null) IngestionService.greetServer();
+  });
 
   runApp(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider.value(value: DownloadsService.instance),
         ChangeNotifierProvider(create: (_) => PlayerProvider()),
         ChangeNotifierProvider(create: (_) => AuthProvider()),
         ChangeNotifierProvider(create: (_) => NavigationProvider()),
         ChangeNotifierProvider(create: (_) => IngestionProvider()),
+        ChangeNotifierProvider(create: (_) => DesktopNavigationProvider()),
       ],
       child: const SpotifyCloneApp(),
     ),
@@ -144,7 +154,7 @@ class _AppNavigatorState extends State<AppNavigator> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           try {
-            context.read<PlayerProvider>().audioPlayer?.pause();
+            context.read<PlayerProvider>().pause();
           } catch (_) {}
           _go(_AppState.login);
           _showKickSnackbar(auth.kickMessage);

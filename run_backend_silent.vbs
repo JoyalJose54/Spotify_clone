@@ -3,6 +3,14 @@ Dim fso, scriptDir, domainFile, domain
 Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 
+' Starts the song server of the Android project when it's next to this folder. It's newer and both apps use it.
+Dim androidServer
+androidServer = fso.GetParentFolderName(scriptDir) & "\Spotify_Native_Android\run_backend_silent.vbs"
+If fso.FileExists(androidServer) Then
+    WshShell.Run "wscript.exe """ & androidServer & """", 0, False
+    WScript.Quit
+End If
+
 domain = "removal-magnolia-overhand.ngrok-free.dev"
 domainFile = scriptDir & "\ngrok_domain.txt"
 If fso.FileExists(domainFile) Then

@@ -83,6 +83,28 @@
 </tr>
 </table>
 
+### 🖥️ Windows Desktop App
+
+The Windows app has its own desktop screens and the same features as the [Android app](https://github.com/JoyalJose54/Spotify_Native_Android). Both use the same account, library and song server, so likes, playlists, their order and the waiting list are always the same on both.
+
+| Feature | How it works |
+|---|---|
+| **Liked Songs** | The heart saves a song to your account. Shared with the phone |
+| **Play next & Add to queue** | Right-click any song. Queued songs play before the playlist goes on, also while shuffling |
+| **Real shuffle** | Every song plays once. Turning it off goes back to the playlist's order |
+| **Moving lyrics** | Lyrics from [LRCLIB](https://lrclib.net) follow the song. Click a line to jump to it |
+| **Offline downloads** | Songs, covers and lyrics are saved on the PC and play without internet |
+| **Movable library** | Drag any playlist, Liked Songs or Downloads to where you want it |
+| **Duplicate finder** | In All Songs. Compares name, artist, film and length, so different songs with similar names are not mixed up. Playlists and likes move to the copy you keep |
+| **"Already in your library"** | Search results you already have are marked before you add them again |
+| **Waiting list** | When the song server is off, save a song or a YouTube link for later. It's added when the server is on |
+| **Equalizer** | 5 bands, bass boost and 8 presets |
+| **Sleep timer** | Stops the music after 5 to 60 minutes, or at the end of the song |
+| **Your Wrapped** | Your top songs, top artists and minutes, with a picture to save |
+| **Sharing** | Copies a song's YouTube link, or a playlist's song list |
+| **Protected All Songs** | You choose the password on the PC. Only a hash of it is saved. "Forgot password?" uses Windows Hello |
+| **Media keys** | The keyboard's media keys and Windows' own media panel control the music |
+
 ---
 
 ## 🏗 System Architecture
@@ -134,6 +156,8 @@ graph TD
 | **Frontend Framework** | **Flutter 3.x (Dart 3.x)** | Cross-platform client for Android, iOS, and Web |
 | **State Management** | **Provider** | Reactive state handling across audio, auth, and playlists |
 | **Audio Engine** | **just_audio** + **audio_session** | Low-latency audio streaming, buffering, lockscreen controls |
+| **Audio Engine (Windows)** | **media_kit** (mpv) | Streaming, downloaded songs and the equalizer |
+| **Lyrics** | **LRCLIB** | Free lyrics with times |
 | **Backend API** | **Python 3.11+ / Flask** | Song search, download and upload server |
 | **Ingestion Tunnel** | **Ngrok / Cloudflare** | Zero-config permanent public endpoint for 24/7 mobile access |
 | **Database** | **Firebase Firestore** | Real-time reactive document store with offline caching |
@@ -189,6 +213,7 @@ cp cloud_functions/.env.example cloud_functions/.env
 
 Edit `cloud_functions/.env` with your provider keys:
 ```env
+INGEST_API_KEY=your_secret_key
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
 CLOUDINARY_API_SECRET=your_api_secret
@@ -216,6 +241,20 @@ python main.py
 # Terminal 2: Launch Flutter App
 flutter run
 ```
+
+#### Windows Desktop App
+The song server refuses requests without its secret key. You can enter the key in the app under *Backend Connection*, or build it into the app:
+```powershell
+# 1. Copy the template, then put the server's INGEST_API_KEY in it
+copy server_config.json.example server_config.json
+
+# 2. Build the app, or the installer (dist\SpotifySetup.exe, needs NSIS)
+.\build_windows_release.bat
+.\build_windows_installer.bat
+```
+> The key ends up inside the built app and installer. Only give those to people you trust, and don't upload them.
+
+The server is the one in the [Android project](https://github.com/JoyalJose54/Spotify_Native_Android). The app looks for it on this PC first, then through the tunnel. `run_backend.bat` starts that one when both projects are in the same folder, and this project's own server otherwise.
 
 #### Option B: Android 24/7 Hosting (Termux)
 Run the backend directly on your Android phone with zero memory limits and no datacenter IP blocks:
@@ -248,7 +287,7 @@ Run the backend seamlessly on your PC and access it anywhere without changing li
 3. **Stop Services**:
    - Double-click `stop_backend.bat`.
 4. **App Connection**:
-   - In the app's Ingestion screen, tap the status badge to switch between **Cloudflare / Tunnel** and **Local Wi-Fi ** with a single tap.
+   - In the app's Ingestion screen, tap the status badge to switch between **Internet Tunnel** and **Local PC Backend** with a single tap.
 
 ---
 
@@ -297,6 +336,19 @@ Run the backend seamlessly on your PC and access it anywhere without changing li
 ```
 </details>
 
+<details>
+<summary>👤 <strong>users</strong> collection</summary>
+
+| Path | Holds |
+|---|---|
+| `users/{uid}.playlistOrder` | The library's order, as playlist IDs (also `liked_songs` and `downloads`) |
+| `users/{uid}/likedSongs/{songId}` | One liked song, with `likedAt` |
+| `users/{uid}/playCounts/{songId}` | How often a song was played (after 30 seconds, or half of a shorter song) |
+| `users/{uid}/recentlyPlayed/{songId}` | When a song was last played |
+| `users/{uid}/songRequests/{id}` | The waiting list |
+
+</details>
+
 ---
 
 ## 🔒 Security & Credentials
@@ -311,6 +363,7 @@ All configuration and secrets are maintained strictly via environment variables 
 | `android/app/google-services.json` | Firebase Android configuration | `google-services.json.example` |
 | `database/firebase-key.json` | Firebase Admin SDK credentials | `database/firebase-key.json.example` |
 | `cloud_functions/.env` | Cloudinary and API keys | `cloud_functions/.env.example` |
+| `server_config.json` | The song server's secret key and address | `server_config.json.example` |
 | `assets/cookies/yt_cookies.txt` | YouTube session tokens (optional) | `assets/cookies/yt_cookies.txt.example` |
 
 > [!WARNING]
@@ -348,7 +401,10 @@ Spotify_clone/
 │   ├── providers/
 │   │   ├── app_provider.dart              # Audio playback & Authentication providers
 │   │   └── ingestion_provider.dart        # Real-time ingestion state management
+│   ├── config/
+│   │   └── server_config.dart             # Server key and address, given at build time
 │   ├── screens/
+│   │   ├── desktop/                       # Windows screens; widgets/ has the menus, lyrics, queue, Wrapped
 │   │   ├── home/                          # Home feed, recommendations, playlists
 │   │   ├── library/                       # User library, liked songs, following artists
 │   │   ├── search/                        # Universal search & category browse
@@ -356,10 +412,16 @@ Spotify_clone/
 │   │   └── player/                        # Now Playing screen and queue
 │   ├── services/
 │   │   ├── firebase_service.dart          # Reactive Firestore streams & batch operations
-│   │   └── ingestion_service.dart         # Backend communication layer
+│   │   ├── ingestion_service.dart         # Backend communication layer
+│   │   ├── downloads_service.dart         # Offline songs
+│   │   ├── lyrics_service.dart            # Lyrics from LRCLIB
+│   │   ├── waiting_list_service.dart      # Songs saved for when the server is on
+│   │   ├── library_lock.dart              # All Songs password
+│   │   └── desktop_audio_engine.dart      # Windows playback and equalizer
 │   ├── theme/
 │   │   ├── app_theme.dart                 # Spotify color tokens, theme configurations
 │   │   └── spotify_fonts.dart             # Typography definitions (Spotify Mix UI)
+│   ├── utils/                             # Duplicate matching, play queue, playlist order
 │   └── widgets/                           # Reusable UI widgets & mini-player
 │
 └── assets/                                # Static application assets

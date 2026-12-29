@@ -2,7 +2,10 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
+import '../utils/playlist_order.dart';
+import 'downloads_service.dart';
 import 'ingestion_service.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -23,6 +26,7 @@ class FirebaseService {
   static DateTime? _lastFetchTime;
 
   static User? get currentUser => _auth.currentUser;
+  static Stream<User?> get authChanges => _auth.authStateChanges();
 
   // ══════════════════════════════════════════════════════════════════════════
   //  TRACKS  (Cloudinary-backed)
@@ -382,67 +386,137 @@ class FirebaseService {
     });
   }
 
-  /// Delete a track entirely from the database and remove references in all playlists.
-  /// Full deletion: Audio file, metadata, and all playlist references.
-  /// Firestore document is deleted immediately, while Cloudinary and playlist references
-  /// are cleaned up asynchronously in the background to ensure a highly responsive user experience.
+  static const _trackFields = ['trackIds', 'track_ids', 'songIds'];
+
+  static List<String>? _idsIn(QueryDocumentSnapshot<Map<String, dynamic>> playlist, String field) {
+    final ids = playlist.data()[field];
+    return ids is List ? ids.map((id) => id.toString()).toList() : null;
+  }
+
+  /// Deletes a song for good: from the database, all playlists, this PC and the online storage.
   static Future<void> deleteTrack(String trackId) async {
     _lastFetchTime = null; // Invalidate cache
 
-    // Delete track metadata from Firestore immediately (critical path for optimistic UI updates)
-    await _db.collection('tracks').doc(trackId).delete();
+    // The file names are read first, as the server needs them to delete the audio and cover
+    final track = _db.collection('tracks').doc(trackId);
+    final data = (await track.get()).data() ?? {};
+    await track.delete();
+    await DownloadsService.instance.remove([trackId]);
 
-    // Clean up references and Cloudinary media asynchronously in the background
-    _cleanupTrackReferencesAndMedia(trackId);
+    // The rest isn't waited for, so the song disappears from the screen right away
+    unawaited(_cleanUpAfter(trackId, data));
   }
 
-  static void _cleanupTrackReferencesAndMedia(String trackId) async {
+  static Future<void> _cleanUpAfter(String trackId, Map<String, dynamic> data) async {
     try {
-      // Attempt backend cleanup (Cloudinary), with a timeout so it doesn't run indefinitely
-      await IngestionService.deleteTrack(trackId).timeout(const Duration(seconds: 15));
-    } catch (e) {
-      print('[FirebaseService] Background backend delete error: $e');
-    }
-
-    try {
-      // Remove references of this song from all playlists
-      final playlistsSnap = await _db.collection('playlists').get();
+      final playlists = await _db.collection('playlists').get();
       final batch = _db.batch();
-      bool modifiedAny = false;
-      for (final doc in playlistsSnap.docs) {
-        final data = doc.data();
-        final trackIds = List<String>.from(data['trackIds'] ?? []);
-        final trackIdsUnderscore = List<String>.from(data['track_ids'] ?? []);
-        final songIds = List<String>.from(data['songIds'] ?? []);
-
-        bool modified = false;
-        if (trackIds.contains(trackId)) {
-          trackIds.remove(trackId);
-          modified = true;
-        }
-        if (trackIdsUnderscore.contains(trackId)) {
-          trackIdsUnderscore.remove(trackId);
-          modified = true;
-        }
-        if (songIds.contains(trackId)) {
-          songIds.remove(trackId);
-          modified = true;
-        }
-
-        if (modified) {
-          batch.update(doc.reference, {
-            'trackIds': trackIds,
-            'track_ids': trackIdsUnderscore,
-            'songIds': songIds,
-          });
-          modifiedAny = true;
-        }
+      for (final doc in playlists.docs) {
+        final changes = {
+          for (final field in _trackFields)
+            if (_idsIn(doc, field)?.contains(trackId) ?? false) field: FieldValue.arrayRemove([trackId]),
+        };
+        if (changes.isNotEmpty) batch.update(doc.reference, changes);
       }
-      if (modifiedAny) {
+      await batch.commit();
+    } catch (e) {
+      debugPrint('[FirebaseService] Playlist clean-up error: $e');
+    }
+    await IngestionService.deleteTrackFiles(
+      trackId,
+      audioPublicId: data['audio_public_id'] as String? ?? '',
+      coverPublicId: data['cover_public_id'] as String? ?? '',
+    );
+  }
+
+  /// Deletes [duplicateId] after moving everything that pointed at it to [keepId]: playlists keep the
+  /// song in the same place, and a like moves over. Then the copy and its files are deleted for good.
+  static Future<void> removeDuplicate(String duplicateId, String keepId) async {
+    if (duplicateId == keepId) throw ArgumentError('A song is not a copy of itself');
+    final playlists = await _db.collection('playlists').get();
+    final batch = _db.batch();
+    for (final doc in playlists.docs) {
+      final changes = <String, Object>{};
+      for (final field in _trackFields) {
+        final ids = _idsIn(doc, field);
+        if (ids == null || !ids.contains(duplicateId)) continue;
+        // Keeps the playlist's order, and the song only once
+        changes[field] = ids.map((id) => id == duplicateId ? keepId : id).toSet().toList();
+      }
+      if (changes.isNotEmpty) batch.update(doc.reference, changes);
+    }
+    await batch.commit();
+
+    final likes = _likes();
+    if (likes != null) {
+      final like = await likes.doc(duplicateId).get();
+      if (like.exists) {
+        if (!(await likes.doc(keepId).get()).exists) await likes.doc(keepId).set(like.data() ?? {});
+        await likes.doc(duplicateId).delete();
+      }
+    }
+    await deleteTrack(duplicateId);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  LIKED SONGS  (users/{uid}/likedSongs, shared with the Android app)
+  // ══════════════════════════════════════════════════════════════════════════
+
+  static CollectionReference<Map<String, dynamic>>? _likes() {
+    final uid = _auth.currentUser?.uid;
+    return uid == null ? null : _db.collection('users').doc(uid).collection('likedSongs');
+  }
+
+  /// The IDs of the liked songs, newest like first.
+  static Stream<List<String>> streamLikedSongIds() {
+    final likes = _likes();
+    if (likes == null) return Stream.value([]);
+    return likes.snapshots().map((snap) {
+      // A song liked just now has no server time yet
+      final now = Timestamp.now();
+      Timestamp likedAt(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+        final value = doc.data()['likedAt'];
+        return value is Timestamp ? value : now;
+      }
+
+      final docs = snap.docs.toList()..sort((a, b) => likedAt(b).compareTo(likedAt(a)));
+      return docs.map((d) => d.id).toList();
+    });
+  }
+
+  static Future<void> setLiked(String songId, bool liked) async {
+    final doc = _likes()?.doc(songId);
+    if (doc == null) return;
+    liked ? await doc.set({'likedAt': FieldValue.serverTimestamp()}) : await doc.delete();
+  }
+
+  /// Earlier versions of this app kept likes in a list the Android app can't see. Copies them over once.
+  static Future<void> moveOldLikes() async {
+    try {
+      final uid = _auth.currentUser?.uid;
+      final likes = _likes();
+      if (uid == null || likes == null) return;
+      final prefs = await SharedPreferences.getInstance();
+      final onThisPc = prefs.getStringList('liked_song_ids') ?? [];
+      final user = _db.collection('users').doc(uid);
+      final data = (await user.get()).data() ?? {};
+      final inAccount = data['likedSongs'];
+      final old = {
+        ...onThisPc,
+        if (data['likesMoved'] != true && inAccount is List) ...inAccount.map((id) => id.toString()),
+      }..removeWhere((id) => id.isEmpty);
+      if (old.isNotEmpty) {
+        final already = (await likes.get()).docs.map((d) => d.id).toSet();
+        final batch = _db.batch();
+        for (final id in old.difference(already).take(450)) {
+          batch.set(likes.doc(id), {'likedAt': FieldValue.serverTimestamp()});
+        }
+        batch.set(user, {'likesMoved': true}, SetOptions(merge: true));
         await batch.commit();
       }
+      await prefs.remove('liked_song_ids');
     } catch (e) {
-      print('[FirebaseService] Background playlist cleanup error: $e');
+      debugPrint('[FirebaseService] Could not move the old likes: $e');
     }
   }
 
@@ -470,6 +544,17 @@ class FirebaseService {
   /// Uses combineLatest2 with the shared tracks subject — no extra Firestore
   /// connection is opened; it reacts to both playlist edits and track changes.
   static Stream<List<Song>> streamPlaylistSongs(String playlistId) {
+    switch (playlistId) {
+      case allSongsId:
+        return streamAllTracks();
+      case likedSongsId:
+        return Rx.combineLatest2(streamLikedSongIds(), streamAllTracks(), (List<String> ids, List<Song> all) {
+          final byId = {for (final song in all) song.id: song};
+          return ids.map((id) => byId[id]).whereType<Song>().toList();
+        });
+      case downloadsId:
+        return streamDownloadedSongs();
+    }
     return Rx.combineLatest2(
       _db.collection('playlists').doc(playlistId).snapshots(),
       streamAllTracks(), // shared broadcast — zero new Firestore connections
@@ -484,6 +569,46 @@ class FirebaseService {
             .toList();
       },
     );
+  }
+
+  static Stream<List<Song>> streamDownloadedSongs() {
+    final downloads = DownloadsService.instance;
+    final changes = StreamController<void>();
+    void onChange() => changes.add(null);
+    downloads.addListener(onChange);
+    changes.onCancel = () => downloads.removeListener(onChange);
+    return Rx.combineLatest2(
+      changes.stream.startWith(null),
+      // Without internet there may be no library, so the copy saved with each song is used
+      streamAllTracks().startWith(const []),
+      (_, List<Song> all) {
+        final byId = {for (final song in all) song.id: song};
+        final songs = downloads.songs.map((song) => byId[song.id] ?? song).toList();
+        return songs..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      },
+    );
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  WRAPPED
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /// Everything Wrapped shows, worked out from all of the user's play counts.
+  static Future<WrappedStats> fetchWrappedStats() async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) throw StateError('Not signed in');
+    final snap = await _db.collection('users').doc(uid).collection('playCounts').get();
+    // Offline with nothing saved looks the same as never having played a song
+    if (snap.docs.isEmpty && snap.metadata.isFromCache) throw StateError('Offline');
+    final songs = {for (final song in await fetchAllTracks()) song.id: song};
+    final plays = <({Song song, int count})>[];
+    for (final doc in snap.docs) {
+      final count = (doc.data()['count'] as num?)?.toInt() ?? 0;
+      final song = songs[doc.id];
+      if (count > 0 && song != null) plays.add((song: song, count: count));
+    }
+    if (plays.isEmpty && songs.isEmpty && snap.docs.isNotEmpty) throw StateError('Could not load the songs');
+    return WrappedStats.from(plays);
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -505,6 +630,7 @@ class FirebaseService {
         'count'        : FieldValue.increment(1),
         'lastPlayedAt' : FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
+      await _db.collection('tracks').doc(trackId).update({'playCount': FieldValue.increment(1)});
     } catch (_) {/* silent – non-critical */}
   }
 
