@@ -1,53 +1,48 @@
 @echo off
 setlocal
-title Build Spotify Windows Installer
-echo ========================================================
-echo   Building Spotify Windows Installer (SpotifySetup.exe)
-echo ========================================================
-echo.
+title Build Spotify Windows Installers
+rem Makes two installers in the dist folder:
+rem   SpotifySetup.exe          to share. It has no server key, so it can't add songs unless a key is typed in the app
+rem   SpotifySetup-Private.exe  for your own computers. It contains the server key, so never share it
 
 set "PATH=%PATH%;D:\RSET\PROJECT\flutter\bin"
 cd /d "%~dp0"
-
-if not exist "server_config.json" (
-    echo [ERROR] server_config.json is missing. Copy server_config.json.example and fill in the server key.
-    pause
-    exit /b 1
-)
-
-rem Always built again, so the installer never contains an old version of the app
-echo Building the app...
-call flutter build windows --release --dart-define-from-file=server_config.json
-if errorlevel 1 (
-    echo [ERROR] Flutter Windows release build failed.
-    pause
-    exit /b 1
-)
-
-if not exist "dist" mkdir "dist"
 
 set "MAKENSIS=C:\Program Files (x86)\NSIS\makensis.exe"
 if not exist "%MAKENSIS%" set "MAKENSIS=C:\Program Files\NSIS\makensis.exe"
 if not exist "%MAKENSIS%" (
     echo [ERROR] NSIS makensis.exe not found. Please install NSIS.
-    pause
-    exit /b 1
+    goto failed
+)
+if not exist "dist" mkdir "dist"
+
+rem Always built again, so an installer never contains an old version of the app
+echo [1/2] Building the installer to share...
+call flutter build windows --release
+if errorlevel 1 goto failed
+"%MAKENSIS%" /V2 /DOUT_NAME=SpotifySetup.exe "installer\SpotifySetup.nsi"
+if errorlevel 1 goto failed
+
+if not exist "server_config.json" (
+    echo There is no server_config.json, so the private installer is skipped.
+    goto done
 )
 
-echo Compiling NSIS installer...
-"%MAKENSIS%" "installer\SpotifySetup.nsi"
+rem Last, so the app in the build folder is the one with the key
+echo [2/2] Building your private installer...
+call flutter build windows --release --dart-define-from-file=server_config.json
+if errorlevel 1 goto failed
+"%MAKENSIS%" /V2 /DOUT_NAME=SpotifySetup-Private.exe "installer\SpotifySetup.nsi"
+if errorlevel 1 goto failed
 
-if %ERRORLEVEL% EQU 0 (
-    echo.
-    echo ========================================================
-    echo   INSTALLER BUILD SUCCESSFUL!
-    echo   Shareable installer located at:
-    echo   %~dp0dist\SpotifySetup.exe
-    echo ========================================================
-) else (
-    echo.
-    echo ========================================================
-    echo   INSTALLER BUILD FAILED.
-    echo ========================================================
-)
+:done
+echo.
+echo Finished. The installers are in %~dp0dist
 pause
+exit /b 0
+
+:failed
+echo.
+echo [ERROR] The installer could not be built.
+pause
+exit /b 1
